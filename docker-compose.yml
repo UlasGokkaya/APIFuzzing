@@ -1,0 +1,66 @@
+services:
+  target:
+    build:
+      context: .
+      dockerfile: target/Dockerfile
+      # Use the host resolver during the build: some sandboxed BuildKit
+      # networks cannot reach the DNS servers Docker injects into containers.
+      network: host
+    container_name: apifuzz-target
+    mem_limit: 512m
+    restart: "no"
+    # No healthcheck: the distroless image has no shell or HTTP client.
+    # The one-shot wait-target service below polls /health instead.
+
+  wait-target:
+    image: busybox:1.37
+    depends_on:
+      - target
+    restart: "no"
+    # One-shot init container: keep its logs out of the attached stream so its
+    # successful exit does not trip --abort-on-container-exit.
+    attach: false
+    command:
+      - sh
+      - -c
+      - until wget -qO- http://target:8080/health; do sleep 0.5; done
+
+  fuzzer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # See the note on the target build above.
+      network: host
+    depends_on:
+      wait-target:
+        condition: service_completed_successfully
+    restart: "no"
+    command:
+      - run
+      - --spec
+      - /specs/target.yaml
+      - --target
+      - http://target:8080
+      - --seed
+      - "42"
+      - --concurrency
+      - "50"
+      - --timeout
+      - 1s
+      - --duration
+      - 30s
+      - --watch-container
+      - apifuzz-target
+      - --out
+      - /reports
+      - --fail-on
+      - none
+    volumes:
+      - ./reports:/reports
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    # The memory monitor reads container stats through the Docker socket.
+    # `make demo` sets HOST_UID (reports/ stays owned by you) and DOCKER_GID
+    # (the socket's group, so no root is needed). Plain `docker compose up`
+    # falls back to the image's nonroot user; then drop --watch-container or
+    # run via `make demo`.
+    user: "${HOST_UID:-65532}:${DOCKER_GID:-65532}"
