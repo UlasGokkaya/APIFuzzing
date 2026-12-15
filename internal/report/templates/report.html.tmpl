@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Tool}} report — {{.Target}}</title>
+<style>
+:root {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #f9fafb;
+  --border: #e2e5ea;
+  --text: #1f2933;
+  --muted: #667085;
+  --accent: #2563eb;
+  --accent-soft: #dbeafe;
+  --grid: #e5e7eb;
+  --critical-bg: #7f1d1d;
+  --critical-fg: #ffffff;
+  --high-bg: #dc2626;
+  --high-fg: #ffffff;
+  --medium-bg: #d97706;
+  --medium-fg: #ffffff;
+  --low-bg: #6b7280;
+  --low-fg: #ffffff;
+  --good: #15803d;
+  --warn: #b45309;
+  --bad: #b91c1c;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1319;
+    --surface: #171c24;
+    --surface-2: #1d232d;
+    --border: #2a3340;
+    --text: #e6eaf0;
+    --muted: #98a2b3;
+    --accent: #60a5fa;
+    --accent-soft: #1e3a5f;
+    --grid: #273140;
+    --critical-bg: #991b1b;
+    --high-bg: #ef4444;
+    --high-fg: #1a0505;
+    --medium-bg: #f59e0b;
+    --medium-fg: #1f1300;
+    --low-bg: #6b7280;
+    --low-fg: #ffffff;
+    --good: #4ade80;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.page-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 24px 32px;
+}
+.header-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+h1 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.01em;
+  font-weight: 650;
+}
+.version {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 14px;
+  margin-left: 6px;
+}
+.subtitle {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.meta {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 4px 18px;
+  font-size: 12.5px;
+}
+.meta dt { color: var(--muted); }
+.meta dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-all; }
+.meta .target { color: var(--accent); font-weight: 600; }
+main {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+  display: grid;
+  gap: 20px;
+}
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+}
+.kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+.kpi .label {
+  color: var(--muted);
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+.kpi .value {
+  margin-top: 4px;
+  font-size: 24px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.kpi .value.bad { color: var(--bad); }
+.kpi .value.warn { color: var(--warn); }
+.kpi .value.good { color: var(--good); }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.card-header {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.card-header h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.card-header .hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.card-body { padding: 16px 18px; }
+.table-wrap { overflow-x: auto; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+th, td {
+  text-align: left;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+thead th {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+tbody tr:last-child td { border-bottom: none; }
+tbody tr:hover td { background: var(--surface-2); }
+td.num, th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+}
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.sev-critical { background: var(--critical-bg); color: var(--critical-fg); }
+.sev-high { background: var(--high-bg); color: var(--high-fg); }
+.sev-medium { background: var(--medium-bg); color: var(--medium-fg); }
+.sev-low { background: var(--low-bg); color: var(--low-fg); }
+.muted { color: var(--muted); }
+.empty {
+  margin: 0;
+  padding: 26px 18px;
+  text-align: center;
+  color: var(--muted);
+}
+.chart-wrap { padding: 12px 14px 6px; }
+svg.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 900px;
+  margin: 0 auto;
+  overflow: visible;
+}
+svg .grid { stroke: var(--grid); stroke-width: 1; }
+svg .axis { stroke: var(--muted); stroke-width: 1; }
+svg .tick { stroke: var(--muted); stroke-width: 1; }
+svg .axis-label { fill: var(--muted); font-size: 10px; font-family: inherit; }
+svg .axis-title { fill: var(--muted); font-size: 10.5px; font-weight: 600; font-family: inherit; }
+svg .bar { fill: var(--accent); }
+svg .bar:hover { opacity: 0.82; }
+svg .bar.zero { fill: var(--border); }
+svg .mem-line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+svg .mem-dot { fill: var(--accent); }
+.repro {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 260px;
+}
+.repro code {
+  flex: 1;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+button.copy {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+button.copy:hover { border-color: var(--accent); color: var(--accent); }
+footer {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 32px 28px;
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .page-header, main { padding-left: 16px; padding-right: 16px; }
+  footer { padding-left: 16px; padding-right: 16px; }
+}
+</style>
+</head>
+<body>
+<header class="page-header">
+  <div class="header-inner">
+    <div class="brand">
+      <h1>{{.Tool}} <span class="version">v{{.Version}}</span></h1>
+      <p class="subtitle">API fuzzing report</p>
+    </div>
+    <dl class="meta">
+      <dt>Target</dt><dd class="target">{{.Target}}</dd>
+      <dt>Spec</dt><dd>{{if .SpecPath}}{{.SpecPath}}{{else}}—{{end}}</dd>
+      <dt>Seed</dt><dd>{{.Seed}}</dd>
+      <dt>Concurrency</dt><dd>{{.Concurrency}}</dd>
+      <dt>Started</dt><dd>{{.StartStr}}</dd>
+      <dt>Finished</dt><dd>{{.EndStr}}</dd>
+      <dt>Duration</dt><dd>{{.DurationStr}}</dd>
+      <dt>Throughput</dt><dd>{{printf "%.1f" .Throughput}} req/s</dd>
+    </dl>
+  </div>
+</header>
+
+<main>
+  <section class="kpis" aria-label="Key metrics">
+    <div class="kpi"><div class="label">Total requests</div><div class="value">{{.Overall.Requests}}</div></div>
+    <div class="kpi"><div class="label">Error rate</div><div class="value {{if gt .Overall.ErrorRate 0.05}}bad{{else if gt .Overall.ErrorRate 0.0}}warn{{else}}good{{end}}">{{pct .Overall.ErrorRate}}</div></div>
+    <div class="kpi"><div class="label">5xx errors</div><div class="value {{if gt .Overall.ServerErr 0}}bad{{end}}">{{.Overall.ServerErr}}</div></div>
+    <div class="kpi"><div class="label">Timeouts</div><div class="value {{if gt .Overall.Timeouts 0}}bad{{end}}">{{.Overall.Timeouts}}</div></div>
+    <div class="kpi"><div class="label">p50 latency</div><div class="value">{{ms .Overall.Latency.P50}}<span class="muted" style="font-size:13px;font-weight:400"> ms</span></div></div>
+    <div class="kpi"><div class="label">p95 latency</div><div class="value">{{ms .Overall.Latency.P95}}<span class="muted" style="font-size:13px;font-weight:400"> ms</span></div></div>
+    <div class="kpi"><div class="label">p99 latency</div><div class="value">{{ms .Overall.Latency.P99}}<span class="muted" style="font-size:13px;font-weight:400"> ms</span></div></div>
+    <div class="kpi"><div class="label">Anomalies</div><div class="value {{if gt .AnomalyCount 0}}bad{{else}}good{{end}}">{{.AnomalyCount}}</div></div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <h2>Latency histogram</h2>
+      <span class="hint">Successful responses, bucket upper bounds in milliseconds</span>
+    </div>
+    <div class="chart-wrap">
+      {{.HistogramSVG}}
+    </div>
+  </section>
+
+  {{if .HasMemory}}
+  <section class="card">
+    <div class="card-header">
+      <h2>Target memory usage</h2>
+      <span class="hint">Resident memory in MiB over elapsed seconds</span>
+    </div>
+    <div class="chart-wrap">
+      {{.MemorySVG}}
+    </div>
+  </section>
+  {{end}}
+
+  <section class="card">
+    <div class="card-header">
+      <h2>Status code distribution</h2>
+      <span class="hint">Overall responses</span>
+    </div>
+    {{if .StatusCodeRows}}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Status code</th><th class="num">Count</th><th class="num">Share</th></tr>
+        </thead>
+        <tbody>
+          {{range .StatusCodeRows}}
+          <tr>
+            <td class="mono">{{.Code}}</td>
+            <td class="num">{{.Count}}</td>
+            <td class="num">{{pct .Share}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <p class="empty">No HTTP responses recorded.</p>
+    {{end}}
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <h2>Results by endpoint</h2>
+      <span class="hint">{{len .ByEndpoint}} endpoint{{if ne (len .ByEndpoint) 1}}s{{end}}</span>
+    </div>
+    {{if .ByEndpoint}}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Endpoint</th>
+            <th class="num">Requests</th>
+            <th class="num">5xx</th>
+            <th class="num">Timeouts</th>
+            <th class="num">Error rate</th>
+            <th class="num">p50 ms</th>
+            <th class="num">p95 ms</th>
+            <th class="num">p99 ms</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .ByEndpoint}}
+          <tr>
+            <td class="mono">{{.Name}}</td>
+            <td class="num">{{.Requests}}</td>
+            <td class="num">{{.ServerErr}}</td>
+            <td class="num">{{.Timeouts}}</td>
+            <td class="num">{{pct .ErrorRate}}</td>
+            <td class="num">{{ms .Latency.P50}}</td>
+            <td class="num">{{ms .Latency.P95}}</td>
+            <td class="num">{{ms .Latency.P99}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <p class="empty">No endpoint statistics.</p>
+    {{end}}
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <h2>Results by category</h2>
+      <span class="hint">{{len .ByCategory}} categor{{if ne (len .ByCategory) 1}}ies{{else}}y{{end}}</span>
+    </div>
+    {{if .ByCategory}}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Category</th>
+            <th class="num">Requests</th>
+            <th class="num">5xx</th>
+            <th class="num">Timeouts</th>
+            <th class="num">Error rate</th>
+            <th class="num">p50 ms</th>
+            <th class="num">p95 ms</th>
+            <th class="num">p99 ms</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .ByCategory}}
+          <tr>
+            <td><span class="badge" style="background:var(--surface-2);color:var(--text);border:1px solid var(--border)">{{.Name}}</span></td>
+            <td class="num">{{.Requests}}</td>
+            <td class="num">{{.ServerErr}}</td>
+            <td class="num">{{.Timeouts}}</td>
+            <td class="num">{{pct .ErrorRate}}</td>
+            <td class="num">{{ms .Latency.P50}}</td>
+            <td class="num">{{ms .Latency.P95}}</td>
+            <td class="num">{{ms .Latency.P99}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <p class="empty">No category statistics.</p>
+    {{end}}
+  </section>
+
+  <section class="card" id="anomalies">
+    <div class="card-header">
+      <h2>Anomalies</h2>
+      <span class="hint">{{len .Anomalies}} finding{{if ne (len .Anomalies) 1}}s{{end}}</span>
+    </div>
+    {{if .Anomalies}}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Severity</th>
+            <th>Kind</th>
+            <th>Endpoint</th>
+            <th>Category</th>
+            <th>Description</th>
+            <th class="num">Count</th>
+            <th>Reproduce</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range $i, $a := .Anomalies}}
+          <tr>
+            <td><span class="badge {{sevClass $a.Severity}}">{{$a.Severity}}</span></td>
+            <td class="mono">{{$a.Kind}}</td>
+            <td class="mono">{{if $a.Endpoint}}{{$a.Endpoint}}{{else}}<span class="muted">—</span>{{end}}</td>
+            <td>{{if $a.Category}}{{$a.Category}}{{else}}<span class="muted">—</span>{{end}}</td>
+            <td>{{$a.Description}}</td>
+            <td class="num">{{$a.Count}}</td>
+            <td>
+              {{if $a.Reproduce}}
+              <div class="repro">
+                <code id="repro-{{$i}}">{{$a.Reproduce}}</code>
+                <button type="button" class="copy" data-copy="repro-{{$i}}">Copy</button>
+              </div>
+              {{else}}
+              <span class="muted">—</span>
+              {{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <p class="empty">No anomalies detected</p>
+    {{end}}
+  </section>
+</main>
+
+<footer>
+  Generated by {{.Tool}} {{.Version}} · self-contained report, no network access required.
+</footer>
+
+<script>
+(function () {
+  function fallbackCopy(text, done) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); done(); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+  var buttons = document.querySelectorAll("button.copy[data-copy]");
+  Array.prototype.forEach.call(buttons, function (btn) {
+    btn.addEventListener("click", function () {
+      var el = document.getElementById(btn.getAttribute("data-copy"));
+      if (!el) return;
+      var text = el.textContent || "";
+      var done = function () {
+        btn.textContent = "Copied";
+        setTimeout(function () { btn.textContent = "Copy"; }, 1200);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+      } else {
+        fallbackCopy(text, done);
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>
