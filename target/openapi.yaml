@@ -1,0 +1,215 @@
+openapi: 3.0.3
+info:
+  title: apifuzz target API
+  version: 1.0.0
+  description: |
+    Deliberately buggy demo HTTP service used as a fuzzing target.
+    Several endpoints panic on hostile input; panics are recovered by
+    middleware and returned as HTTP 500 with the plain-text body
+    `internal error`.
+servers:
+  - url: http://localhost:8080
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: getHealth
+      responses:
+        '200':
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ok
+  /users:
+    post:
+      summary: Create a user
+      operationId: createUser
+      requestBody:
+        required: true
+        description: User to create. Both name and age are required.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserInput'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: Invalid JSON, missing age, age outside 0..150, or name longer than 64 characters
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          description: Recovered panic - missing name (nil pointer dereference) or age overflowing age*1000000000000 (for example age 9999999)
+          content:
+            text/plain:
+              schema:
+                type: string
+  /search:
+    get:
+      summary: Score a query string with a quadratic loop
+      operationId: search
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Query string to score
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Score computed
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - q
+                  - score
+                properties:
+                  q:
+                    type: string
+                  score:
+                    type: integer
+                    description: Number of matching byte pairs
+        '400':
+          description: Missing q query parameter
+          content:
+            text/plain:
+              schema:
+                type: string
+  /upload:
+    post:
+      summary: Store raw bytes in an unbounded in-memory slice
+      operationId: upload
+      requestBody:
+        required: true
+        description: Raw request body of any content type, at most 10485760 bytes (10 MiB).
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+              maxLength: 10485760
+      responses:
+        '200':
+          description: Bytes stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - stored
+                properties:
+                  stored:
+                    type: integer
+                    format: int64
+                    description: Total bytes stored across all successful uploads so far
+        '400':
+          description: Body could not be read
+          content:
+            text/plain:
+              schema:
+                type: string
+        '413':
+          description: Request body exceeds 10 MiB
+          content:
+            text/plain:
+              schema:
+                type: string
+  /items/{id}:
+    get:
+      summary: Fetch an item by integer id
+      operationId: getItem
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Item id in the range 0..99
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            maximum: 99
+      responses:
+        '200':
+          description: Item found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+        '400':
+          description: id is not an integer
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          description: Recovered panic - id is negative or 100 or greater (index out of range)
+          content:
+            text/plain:
+              schema:
+                type: string
+components:
+  schemas:
+    UserInput:
+      type: object
+      required:
+        - name
+        - age
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        age:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 150
+        email:
+          type: string
+          format: email
+    User:
+      type: object
+      required:
+        - id
+        - name
+        - age
+        - email
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          maxLength: 64
+        age:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 150
+        email:
+          type: string
+    Item:
+      type: object
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
