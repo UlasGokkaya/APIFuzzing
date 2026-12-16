@@ -173,13 +173,21 @@ func runFuzz(cmd *cobra.Command, o runOptions) error {
 		return fmt.Errorf("write report: %w", writeErr)
 	}
 
-	if failEnabled {
-		n := countAtOrAbove(rep.Anomalies, failSeverity)
-		if n > 0 {
-			return &exitError{
-				code: 2,
-				err:  fmt.Errorf("%d anomaly(ies) at or above severity %s", n, failSeverity),
-			}
+	return failOnError(rep.Anomalies, failSeverity, failEnabled)
+}
+
+// failOnError maps detected anomalies to an exit error: when the check is
+// enabled and at least one anomaly meets or exceeds threshold, it returns an
+// *exitError with code 2.
+func failOnError(anomalies []model.Anomaly, threshold model.Severity, enabled bool) error {
+	if !enabled {
+		return nil
+	}
+	n := countAtOrAbove(anomalies, threshold)
+	if n > 0 {
+		return &exitError{
+			code: 2,
+			err:  fmt.Errorf("%d anomaly(ies) at or above severity %s", n, threshold),
 		}
 	}
 	return nil

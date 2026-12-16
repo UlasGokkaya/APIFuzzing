@@ -23,6 +23,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/target /target
 
 EXPOSE 8080
+EXPOSE 9090
 ENV ADDR=:8080
 
 ENTRYPOINT ["/target"]

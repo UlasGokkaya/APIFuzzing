@@ -8,7 +8,7 @@ COVERPROFILE ?= coverage.out
 REPORTS ?= reports
 
 .DEFAULT_GOAL := help
-.PHONY: help build test cover vet fmt-check lint target demo demo-local clean
+.PHONY: help build test cover vet fmt-check lint target demo demo-local demo-tcp clean
 
 help:
 	@echo "apifuzz targets:"
@@ -21,6 +21,7 @@ help:
 	@echo "  target      run the demo target locally on :8080"
 	@echo "  demo        docker compose up --build, exit with the fuzzer"
 	@echo "  demo-local  run the target locally, fuzz it for 20s into $(REPORTS)/local"
+	@echo "  demo-tcp    run the target locally and fuzz its TCP demo for 15s into $(REPORTS)/tcp"
 	@echo "  clean       remove build and coverage artifacts"
 
 build:
@@ -67,6 +68,19 @@ demo-local: build
 	./$(BIN) run --spec target/openapi.yaml --target http://localhost:8080 \
 		--seed 42 --concurrency 50 --timeout 1s --duration 20s \
 		--watch-pid $$target_pid --out $(REPORTS)/local --fail-on none; \
+	kill $$target_pid 2>/dev/null || true; \
+	wait $$target_pid 2>/dev/null || true; \
+	trap - EXIT INT TERM
+
+demo-tcp: build
+	@mkdir -p $(REPORTS)/tcp
+	@$(GO) build -trimpath -ldflags "-s -w" -o $(TARGET_BIN) ./target
+	@set -eu; \
+	ADDR=:8080 TCP_ADDR=:9090 ./$(TARGET_BIN) & target_pid=$$!; \
+	trap 'kill $$target_pid 2>/dev/null || true; wait $$target_pid 2>/dev/null || true' EXIT INT TERM; \
+	sleep 0.5; \
+	./$(BIN) tcp run --template target/protocol.json --target 127.0.0.1:9090 \
+		--seed 42 --duration 15s --timeout 500ms --out $(REPORTS)/tcp; \
 	kill $$target_pid 2>/dev/null || true; \
 	wait $$target_pid 2>/dev/null || true; \
 	trap - EXIT INT TERM

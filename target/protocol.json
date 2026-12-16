@@ -1,0 +1,15 @@
+{
+  "name": "demo",
+  "fields": [
+    {"name": "magic", "kind": "bytes", "hex": "af5c", "role": "magic"},
+    {"name": "version", "kind": "uint8", "value": 1},
+    {"name": "type", "kind": "uint8", "value": 2, "values": [1, 2, 3]},
+    {"name": "length", "kind": "uint16be", "role": "length", "of": "payload"},
+    {"name": "payload", "kind": "bytes", "text": "hello", "role": "payload"}
+  ],
+  "response": {
+    "headerSize": 6,
+    "lengthOffset": 4,
+    "lengthKind": "uint16be"
+  }
+}

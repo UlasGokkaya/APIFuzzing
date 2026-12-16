@@ -79,6 +79,16 @@ func main() {
 	if addr == "" {
 		addr = defaultAddr
 	}
+	tcpAddr := os.Getenv("TCP_ADDR")
+	if tcpAddr == "" {
+		tcpAddr = defaultTCPAddr
+	}
+	go func() {
+		log.Printf("tcp listening on %s", tcpAddr)
+		if err := serveTCPAddr(tcpAddr); err != nil {
+			log.Fatalf("tcp listener: %v", err)
+		}
+	}()
 	log.Printf("listening on %s", addr)
 	if err := http.ListenAndServe(addr, newHandler()); err != nil {
 		log.Fatal(err)
