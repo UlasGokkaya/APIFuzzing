@@ -266,6 +266,14 @@ button.copy {
   white-space: nowrap;
 }
 button.copy:hover { border-color: var(--accent); color: var(--accent); }
+details.more-cases { margin-top: 6px; }
+details.more-cases summary { cursor: pointer; color: var(--accent); font-size: 11.5px; }
+details.more-cases ul { margin: 6px 0 0; padding-left: 18px; }
+details.more-cases code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
 footer {
   max-width: 1180px;
   margin: 0 auto;
@@ -457,6 +465,7 @@ footer {
             <th>Endpoint</th>
             <th>Category</th>
             <th>Description</th>
+            <th class="num">Cases</th>
             <th class="num">Count</th>
             <th>Reproduce</th>
           </tr>
@@ -469,6 +478,7 @@ footer {
             <td class="mono">{{if $a.Endpoint}}{{$a.Endpoint}}{{else}}<span class="muted">—</span>{{end}}</td>
             <td>{{if $a.Category}}{{$a.Category}}{{else}}<span class="muted">—</span>{{end}}</td>
             <td>{{$a.Description}}</td>
+            <td class="num">{{$cc := caseCount $a}}{{if $cc}}{{$cc}}{{else}}<span class="muted">—</span>{{end}}</td>
             <td class="num">{{$a.Count}}</td>
             <td>
               {{if $a.Reproduce}}
@@ -476,6 +486,14 @@ footer {
                 <code id="repro-{{$i}}">{{$a.Reproduce}}</code>
                 <button type="button" class="copy" data-copy="repro-{{$i}}">Copy</button>
               </div>
+              {{if gt (len $a.CaseIDs) 1}}
+              <details class="more-cases">
+                <summary>+{{moreCases $a}} more cases</summary>
+                <ul>
+                  {{range $j, $id := $a.CaseIDs}}{{if gt $j 0}}<li><code>{{$id}}</code></li>{{end}}{{end}}
+                </ul>
+              </details>
+              {{end}}
               {{else}}
               <span class="muted">—</span>
               {{end}}

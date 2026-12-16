@@ -67,6 +67,23 @@ func templateFuncs() template.FuncMap {
 				return "sev-low"
 			}
 		},
+		// caseCount is the number of distinct cases merged into an anomaly.
+		"caseCount": func(a model.Anomaly) int {
+			if len(a.CaseIDs) > 0 {
+				return len(a.CaseIDs)
+			}
+			if a.CaseID != "" {
+				return 1
+			}
+			return 0
+		},
+		// moreCases is the number of merged cases beyond the first (reproduce) case.
+		"moreCases": func(a model.Anomaly) int {
+			if len(a.CaseIDs) > 1 {
+				return len(a.CaseIDs) - 1
+			}
+			return 0
+		},
 	}
 }
 

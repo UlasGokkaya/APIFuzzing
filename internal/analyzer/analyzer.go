@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"apifuzz/internal/model"
@@ -131,33 +133,97 @@ func Histogram(rs []model.Result) (boundsMs []float64, counts []int) {
 	return boundsMs, counts
 }
 
-type serverKey struct {
-	endpoint string
-	caseID   string
-}
-
-type transportKey struct {
-	caseID string
-	kind   model.ErrorKind
-}
-
-type timeoutAgg struct {
-	count    int
+// anomalyKey groups results that belong to the same reported anomaly.
+// errKind is only set for transport errors, which merge per error kind.
+type anomalyKey struct {
 	endpoint string
 	category model.Category
+	errKind  model.ErrorKind
 }
 
-type transportAgg struct {
-	count    int
-	endpoint string
-	category model.Category
+// anomalyAgg accumulates the occurrences and distinct cases of one group.
+type anomalyAgg struct {
+	count       int
+	cases       map[string]struct{}
+	statusCodes map[int]struct{}
+	maxLat      time.Duration
 }
 
-type spikeAgg struct {
-	count    int
-	endpoint string
-	category model.Category
-	maxLat   time.Duration
+func newAnomalyAgg() *anomalyAgg {
+	return &anomalyAgg{
+		cases:       make(map[string]struct{}),
+		statusCodes: make(map[int]struct{}),
+	}
+}
+
+func (a *anomalyAgg) add(caseID string) {
+	a.count++
+	a.cases[caseID] = struct{}{}
+}
+
+func (a *anomalyAgg) addStatus(code int) {
+	a.statusCodes[code] = struct{}{}
+}
+
+// caseIDs returns the distinct case IDs of the group, sorted.
+func (a *anomalyAgg) caseIDs() []string {
+	ids := make([]string, 0, len(a.cases))
+	for id := range a.cases {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// statusList renders the seen status codes as "500" or "500/503".
+func (a *anomalyAgg) statusList() string {
+	codes := make([]int, 0, len(a.statusCodes))
+	for c := range a.statusCodes {
+		codes = append(codes, c)
+	}
+	sort.Ints(codes)
+	parts := make([]string, len(codes))
+	for i, c := range codes {
+		parts[i] = strconv.Itoa(c)
+	}
+	return strings.Join(parts, "/")
+}
+
+// sortedKeys returns the group keys in a deterministic order.
+func sortedKeys(m map[anomalyKey]*anomalyAgg) []anomalyKey {
+	keys := make([]anomalyKey, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].endpoint != keys[j].endpoint {
+			return keys[i].endpoint < keys[j].endpoint
+		}
+		if keys[i].category != keys[j].category {
+			return keys[i].category < keys[j].category
+		}
+		return keys[i].errKind < keys[j].errKind
+	})
+	return keys
+}
+
+// mergedAnomaly builds an anomaly for a group. CaseID and Reproduce refer to
+// the first case ID for backwards compatibility; CaseIDs holds all of them.
+func mergedAnomaly(kind model.AnomalyKind, sev model.Severity, k anomalyKey, desc string, count int, ids []string, reproduce func(string) string) model.Anomaly {
+	a := model.Anomaly{
+		Kind:        kind,
+		Severity:    sev,
+		Endpoint:    k.endpoint,
+		Category:    k.category,
+		Description: desc,
+		Count:       count,
+		CaseIDs:     ids,
+	}
+	if len(ids) > 0 {
+		a.CaseID = ids[0]
+		a.Reproduce = reproduce(ids[0])
+	}
+	return a
 }
 
 // Anomalies detects notable failures and latency/memory issues in a run.
@@ -180,92 +246,70 @@ func Anomalies(rs []model.Result, mem []model.MemSample, seed uint64, specPath, 
 
 	var anomalies []model.Anomaly
 
-	serverAggs := make(map[serverKey]*timeoutAgg)
-	var serverOrder []serverKey
-	timeoutAggs := make(map[string]*timeoutAgg)
-	transportAggs := make(map[transportKey]*transportAgg)
-	var transportOrder []transportKey
+	serverAggs := make(map[anomalyKey]*anomalyAgg)
+	timeoutAggs := make(map[anomalyKey]*anomalyAgg)
+	transportAggs := make(map[anomalyKey]*anomalyAgg)
 
 	for _, r := range rs {
-		if r.ErrorKind == model.ErrTimeout {
-			a := timeoutAggs[r.CaseID]
+		switch {
+		case r.ErrorKind == model.ErrTimeout:
+			k := anomalyKey{endpoint: r.Endpoint, category: r.Category}
+			a := timeoutAggs[k]
 			if a == nil {
-				a = &timeoutAgg{endpoint: r.Endpoint, category: r.Category}
-				timeoutAggs[r.CaseID] = a
+				a = newAnomalyAgg()
+				timeoutAggs[k] = a
 			}
-			a.count++
-			continue
-		}
-		if r.ErrorKind != model.ErrNone {
-			k := transportKey{caseID: r.CaseID, kind: r.ErrorKind}
+			a.add(r.CaseID)
+		case r.ErrorKind != model.ErrNone:
+			k := anomalyKey{endpoint: r.Endpoint, category: r.Category, errKind: r.ErrorKind}
 			a := transportAggs[k]
 			if a == nil {
-				a = &transportAgg{endpoint: r.Endpoint, category: r.Category}
+				a = newAnomalyAgg()
 				transportAggs[k] = a
-				transportOrder = append(transportOrder, k)
 			}
-			a.count++
-			continue
-		}
-		if r.StatusCode >= 500 && r.StatusCode <= 599 {
-			k := serverKey{endpoint: r.Endpoint, caseID: r.CaseID}
+			a.add(r.CaseID)
+		case r.StatusCode >= 500 && r.StatusCode <= 599:
+			k := anomalyKey{endpoint: r.Endpoint, category: r.Category}
 			a := serverAggs[k]
 			if a == nil {
-				a = &timeoutAgg{endpoint: r.Endpoint, category: r.Category}
+				a = newAnomalyAgg()
 				serverAggs[k] = a
-				serverOrder = append(serverOrder, k)
 			}
-			a.count++
+			a.add(r.CaseID)
+			a.addStatus(r.StatusCode)
 		}
 	}
 
-	for _, k := range serverOrder {
+	for _, k := range sortedKeys(serverAggs) {
 		a := serverAggs[k]
+		ids := a.caseIDs()
 		sev := model.SevHigh
 		if a.count >= 3 {
 			sev = model.SevCritical
 		}
-		anomalies = append(anomalies, model.Anomaly{
-			Kind:        model.AnServerError,
-			Severity:    sev,
-			Endpoint:    a.endpoint,
-			CaseID:      k.caseID,
-			Category:    a.category,
-			Description: fmt.Sprintf("HTTP 500 on %s (%s)", a.endpoint, a.category),
-			Count:       a.count,
-			Reproduce:   reproduce(k.caseID),
-		})
+		desc := fmt.Sprintf("HTTP %s on %s (%s): %d case(s), %d response(s)",
+			a.statusList(), k.endpoint, k.category, len(ids), a.count)
+		anomalies = append(anomalies, mergedAnomaly(model.AnServerError, sev, k, desc, a.count, ids, reproduce))
 	}
 
-	for caseID, a := range timeoutAggs {
-		anomalies = append(anomalies, model.Anomaly{
-			Kind:        model.AnTimeout,
-			Severity:    model.SevHigh,
-			Endpoint:    a.endpoint,
-			CaseID:      caseID,
-			Category:    a.category,
-			Description: fmt.Sprintf("Timeout on %s (%s)", a.endpoint, a.category),
-			Count:       a.count,
-			Reproduce:   reproduce(caseID),
-		})
+	for _, k := range sortedKeys(timeoutAggs) {
+		a := timeoutAggs[k]
+		ids := a.caseIDs()
+		desc := fmt.Sprintf("Timeout on %s (%s): %d case(s), %d request(s)",
+			k.endpoint, k.category, len(ids), a.count)
+		anomalies = append(anomalies, mergedAnomaly(model.AnTimeout, model.SevHigh, k, desc, a.count, ids, reproduce))
 	}
 
-	for _, k := range transportOrder {
+	for _, k := range sortedKeys(transportAggs) {
 		a := transportAggs[k]
+		ids := a.caseIDs()
 		sev := model.SevMedium
-		if k.kind == model.ErrRefused {
+		if k.errKind == model.ErrRefused {
 			sev = model.SevCritical
 		}
-		anomalies = append(anomalies, model.Anomaly{
-			Kind:        model.AnTransport,
-			Severity:    sev,
-			Endpoint:    a.endpoint,
-			CaseID:      k.caseID,
-			Category:    a.category,
-			Description: fmt.Sprintf("Transport error %s on %s (%s)", k.kind, a.endpoint, a.category),
-			Count:       a.count,
-			Reproduce:   reproduce(k.caseID),
-		})
+		desc := fmt.Sprintf("%s on %s (%s): %d case(s), %d request(s)",
+			k.errKind, k.endpoint, k.category, len(ids), a.count)
+		anomalies = append(anomalies, mergedAnomaly(model.AnTransport, sev, k, desc, a.count, ids, reproduce))
 	}
 
 	// Latency spikes relative to the overall p95 of successful results. p95 (not
@@ -281,54 +325,48 @@ func Anomalies(rs []model.Result, mem []model.MemSample, seed uint64, specPath, 
 		p95 := Latency(successful).P95
 		threshold := time.Duration(float64(p95) * o.LatencyK)
 		spikeMin := 50 * time.Millisecond
-		spikes := make(map[string]*spikeAgg)
+		spikes := make(map[anomalyKey]*anomalyAgg)
 		for _, r := range rs {
 			if r.ErrorKind != model.ErrNone {
 				continue
 			}
 			if r.Latency > threshold && r.Latency > spikeMin {
-				a := spikes[r.CaseID]
+				k := anomalyKey{endpoint: r.Endpoint, category: r.Category}
+				a := spikes[k]
 				if a == nil {
-					a = &spikeAgg{endpoint: r.Endpoint, category: r.Category}
-					spikes[r.CaseID] = a
+					a = newAnomalyAgg()
+					spikes[k] = a
 				}
-				a.count++
+				a.add(r.CaseID)
 				if r.Latency > a.maxLat {
 					a.maxLat = r.Latency
 				}
 			}
 		}
-		type spikeEntry struct {
-			caseID string
-			agg    *spikeAgg
-		}
-		entries := make([]spikeEntry, 0, len(spikes))
-		for caseID, a := range spikes {
-			entries = append(entries, spikeEntry{caseID, a})
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			if entries[i].agg.maxLat != entries[j].agg.maxLat {
-				return entries[i].agg.maxLat > entries[j].agg.maxLat
+		// Keep the grouped anomalies with the highest maximum latency; the
+		// report cap applies to anomalies, not to individual spike requests.
+		keys := sortedKeys(spikes)
+		sort.Slice(keys, func(i, j int) bool {
+			ai, aj := spikes[keys[i]], spikes[keys[j]]
+			if ai.maxLat != aj.maxLat {
+				return ai.maxLat > aj.maxLat
 			}
-			return entries[i].caseID < entries[j].caseID
+			if keys[i].endpoint != keys[j].endpoint {
+				return keys[i].endpoint < keys[j].endpoint
+			}
+			return keys[i].category < keys[j].category
 		})
-		if len(entries) > o.MaxSpikesReported {
-			entries = entries[:o.MaxSpikesReported]
+		if len(keys) > o.MaxSpikesReported {
+			keys = keys[:o.MaxSpikesReported]
 		}
-		for _, e := range entries {
-			a := e.agg
+		thrMs := float64(threshold) / float64(time.Millisecond)
+		for _, k := range keys {
+			a := spikes[k]
+			ids := a.caseIDs()
 			ms := float64(a.maxLat) / float64(time.Millisecond)
-			thrMs := float64(threshold) / float64(time.Millisecond)
-			anomalies = append(anomalies, model.Anomaly{
-				Kind:        model.AnLatencySpike,
-				Severity:    model.SevMedium,
-				Endpoint:    a.endpoint,
-				CaseID:      e.caseID,
-				Category:    a.category,
-				Description: fmt.Sprintf("Latency spike %.1f ms exceeded threshold %.1f ms on %s (%s)", ms, thrMs, a.endpoint, a.category),
-				Count:       a.count,
-				Reproduce:   reproduce(e.caseID),
-			})
+			desc := fmt.Sprintf("Latency spike on %s (%s): max %.1f ms over threshold %.1f ms, %d case(s)",
+				k.endpoint, k.category, ms, thrMs, len(ids))
+			anomalies = append(anomalies, mergedAnomaly(model.AnLatencySpike, model.SevMedium, k, desc, a.count, ids, reproduce))
 		}
 	}
 

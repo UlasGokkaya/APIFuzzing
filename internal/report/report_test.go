@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,8 +172,9 @@ func sampleReport() *model.Report {
 				Severity:    model.SevHigh,
 				Endpoint:    "GET /items/{id}",
 				CaseID:      "GET /items/{id}#boundary#3",
+				CaseIDs:     []string{"GET /items/{id}#boundary#3", "GET /items/{id}#boundary#5", "GET /items/{id}#boundary#8"},
 				Category:    model.CatBoundary,
-				Description: "timeout after 2000ms on GET /items/{id}",
+				Description: "Timeout on GET /items/{id} (boundary): 3 case(s), 12 request(s)",
 				Count:       12,
 				Reproduce:   "apifuzz replay --case 'GET /items/{id}#boundary#3'",
 			},
@@ -268,9 +270,12 @@ func TestJSONRoundTrip(t *testing.T) {
 		want := r.Anomalies[i]
 		if a.Kind != want.Kind || a.Severity != want.Severity || a.Description != want.Description ||
 			a.Count != want.Count || a.Reproduce != want.Reproduce || a.Endpoint != want.Endpoint ||
-			a.Category != want.Category || a.CaseID != want.CaseID {
+			a.Category != want.Category || a.CaseID != want.CaseID || !slices.Equal(a.CaseIDs, want.CaseIDs) {
 			t.Errorf("anomaly %d mismatch: got %+v want %+v", i, a, want)
 		}
+	}
+	if n := len(got.Anomalies[1].CaseIDs); n != 3 {
+		t.Errorf("grouped anomaly caseIds = %v, want 3 entries", got.Anomalies[1].CaseIDs)
 	}
 	if len(got.Memory) != len(r.Memory) {
 		t.Fatalf("memory samples = %d, want %d", len(got.Memory), len(r.Memory))
@@ -327,6 +332,28 @@ func TestHTMLReport(t *testing.T) {
 		if !strings.Contains(html, a.Description) {
 			t.Errorf("HTML missing anomaly description %q", a.Description)
 		}
+	}
+	// Grouped anomaly: case count column, reproduce command for the first case,
+	// and a collapsible list of the other case IDs.
+	if n := strings.Count(html, `<td class="num">3</td>`); n != 1 {
+		t.Errorf("HTML has %d cells with case count 3, want 1", n)
+	}
+	if !strings.Contains(html, "+2 more cases") {
+		t.Error("HTML missing '+2 more cases' summary")
+	}
+	if n := strings.Count(html, `<details class="more-cases">`); n != 1 {
+		t.Errorf("HTML has %d more-cases blocks, want 1", n)
+	}
+	for _, id := range []string{"GET /items/{id}#boundary#5", "GET /items/{id}#boundary#8"} {
+		if !strings.Contains(html, "<code>"+id+"</code>") {
+			t.Errorf("HTML missing other case ID %q in more-cases list", id)
+		}
+	}
+	if strings.Contains(html, "<code>GET /items/{id}#boundary#3</code>") {
+		t.Error("first case ID should not be repeated in the more-cases list")
+	}
+	if i5, i8 := strings.Index(html, "#boundary#5"), strings.Index(html, "#boundary#8"); i5 < 0 || i8 < 0 || i5 > i8 {
+		t.Error("other case IDs are not listed in sorted order")
 	}
 	if !strings.Contains(html, "Copy") || !strings.Contains(html, "data-copy=") {
 		t.Error("HTML missing copy button for reproduce command")
@@ -480,6 +507,27 @@ func TestTemplateHelpers(t *testing.T) {
 	} {
 		if got := sev(tc.in); got != tc.want {
 			t.Errorf("sevClass(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	cc := fns["caseCount"].(func(model.Anomaly) int)
+	mc := fns["moreCases"].(func(model.Anomaly) int)
+	cases := []struct {
+		name      string
+		a         model.Anomaly
+		wantCount int
+		wantMore  int
+	}{
+		{"grouped", model.Anomaly{CaseID: "a", CaseIDs: []string{"a", "b", "c"}}, 3, 2},
+		{"single caseIDs", model.Anomaly{CaseID: "a", CaseIDs: []string{"a"}}, 1, 0},
+		{"legacy caseID only", model.Anomaly{CaseID: "a"}, 1, 0},
+		{"no cases", model.Anomaly{}, 0, 0},
+	}
+	for _, tc := range cases {
+		if got := cc(tc.a); got != tc.wantCount {
+			t.Errorf("%s: caseCount = %d, want %d", tc.name, got, tc.wantCount)
+		}
+		if got := mc(tc.a); got != tc.wantMore {
+			t.Errorf("%s: moreCases = %d, want %d", tc.name, got, tc.wantMore)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,17 +113,14 @@ func TestHistogram(t *testing.T) {
 }
 
 func TestAnomaliesServerErrorMerging(t *testing.T) {
-	var rs []model.Result
-	for i := 0; i < 2; i++ {
-		rs = append(rs, model.Result{
-			CaseID: "ep#boundary#1", Endpoint: "GET /x", Category: model.CatBoundary,
-			StatusCode: 500, Latency: 10 * time.Millisecond,
-		})
+	rs := []model.Result{
+		// Cases ep#boundary#1 and ep#boundary#2 both fail with 500/503 on the
+		// same endpoint and category, so they merge into one anomaly.
+		{CaseID: "ep#boundary#2", Endpoint: "GET /x", Category: model.CatBoundary, StatusCode: 503, Latency: 10 * time.Millisecond},
+		{CaseID: "ep#boundary#1", Endpoint: "GET /x", Category: model.CatBoundary, StatusCode: 500, Latency: 10 * time.Millisecond},
+		{CaseID: "ep#boundary#1", Endpoint: "GET /x", Category: model.CatBoundary, StatusCode: 500, Latency: 10 * time.Millisecond},
+		{CaseID: "ep#valid#1", Endpoint: "GET /y", Category: model.CatValid, StatusCode: 500, Latency: 10 * time.Millisecond},
 	}
-	rs = append(rs, model.Result{
-		CaseID: "ep#valid#1", Endpoint: "GET /y", Category: model.CatValid,
-		StatusCode: 500, Latency: 10 * time.Millisecond,
-	})
 	for i := 0; i < 3; i++ {
 		rs = append(rs, model.Result{
 			CaseID: "ep#type#1", Endpoint: "GET /x", Category: model.CatType,
@@ -138,21 +136,37 @@ func TestAnomaliesServerErrorMerging(t *testing.T) {
 		byCase[a.CaseID] = a
 	}
 	a1 := byCase["ep#boundary#1"]
-	if a1.Kind != model.AnServerError || a1.Count != 2 || a1.Severity != model.SevHigh {
-		t.Errorf("2-count server error = %+v", a1)
+	if a1.Kind != model.AnServerError || a1.Count != 3 || a1.Severity != model.SevCritical {
+		t.Errorf("merged server error = %+v", a1)
 	}
-	if !strings.Contains(a1.Description, "HTTP 500 on GET /x (boundary)") {
-		t.Errorf("description = %q", a1.Description)
+	if want := []string{"ep#boundary#1", "ep#boundary#2"}; !slices.Equal(a1.CaseIDs, want) {
+		t.Errorf("caseIDs = %v, want %v", a1.CaseIDs, want)
+	}
+	if a1.CaseID != "ep#boundary#1" {
+		t.Errorf("caseID = %q, want first of caseIDs", a1.CaseID)
 	}
 	if a1.Reproduce != "apifuzz replay --spec spec.yaml --target http://localhost:8080 --seed 42 --case 'ep#boundary#1'" {
 		t.Errorf("reproduce = %q", a1.Reproduce)
+	}
+	if want := "HTTP 500/503 on GET /x (boundary): 2 case(s), 3 response(s)"; a1.Description != want {
+		t.Errorf("description = %q, want %q", a1.Description, want)
 	}
 	a2 := byCase["ep#type#1"]
 	if a2.Count != 3 || a2.Severity != model.SevCritical {
 		t.Errorf("3-count server error = %+v", a2)
 	}
-	if byCase["ep#valid#1"].Severity != model.SevHigh {
-		t.Errorf("1-count server error severity = %v", byCase["ep#valid#1"].Severity)
+	if want := []string{"ep#type#1"}; !slices.Equal(a2.CaseIDs, want) {
+		t.Errorf("caseIDs = %v, want %v", a2.CaseIDs, want)
+	}
+	if want := "HTTP 502 on GET /x (type): 1 case(s), 3 response(s)"; a2.Description != want {
+		t.Errorf("description = %q, want %q", a2.Description, want)
+	}
+	a3 := byCase["ep#valid#1"]
+	if a3.Severity != model.SevHigh || a3.Count != 1 {
+		t.Errorf("1-count server error = %+v", a3)
+	}
+	if want := "HTTP 500 on GET /y (valid): 1 case(s), 1 response(s)"; a3.Description != want {
+		t.Errorf("description = %q, want %q", a3.Description, want)
 	}
 }
 
@@ -160,25 +174,59 @@ func TestAnomaliesTransportAndTimeout(t *testing.T) {
 	rs := []model.Result{
 		{CaseID: "c1", Endpoint: "GET /x", Category: model.CatType, ErrorKind: model.ErrTimeout},
 		{CaseID: "c1", Endpoint: "GET /x", Category: model.CatType, ErrorKind: model.ErrTimeout},
+		{CaseID: "c4", Endpoint: "GET /x", Category: model.CatType, ErrorKind: model.ErrTimeout},
 		{CaseID: "c2", Endpoint: "GET /x", Category: model.CatType, ErrorKind: model.ErrRefused},
 		{CaseID: "c3", Endpoint: "GET /x", Category: model.CatType, ErrorKind: model.ErrEOF},
 		{CaseID: "c3", Endpoint: "GET /x", Category: model.CatType, ErrorKind: model.ErrConnReset},
+		// Different category on the same endpoint stays a separate group.
+		{CaseID: "c5", Endpoint: "GET /x", Category: model.CatBoundary, ErrorKind: model.ErrTimeout},
 	}
 	got := Anomalies(rs, nil, 1, "s.yaml", "http://t", DefaultOptions())
-	if len(got) != 4 {
+	if len(got) != 5 {
 		t.Fatalf("got %d anomalies: %+v", len(got), got)
 	}
-	// Sort: critical c2 first, then high c1, then medium c3 (two separate kinds, count 1 each).
+	// Sort: critical c2 first, then high timeout groups, then medium transport.
 	if got[0].CaseID != "c2" || got[0].Severity != model.SevCritical || got[0].Kind != model.AnTransport {
 		t.Errorf("first = %+v", got[0])
 	}
-	if got[1].CaseID != "c1" || got[1].Severity != model.SevHigh || got[1].Kind != model.AnTimeout || got[1].Count != 2 {
+	if got[0].Description != "conn_refused on GET /x (type): 1 case(s), 1 request(s)" {
+		t.Errorf("transport description = %q", got[0].Description)
+	}
+	// High timeouts sorted by count desc: the type group (3 requests, cases c1/c4).
+	if got[1].CaseID != "c1" || got[1].Severity != model.SevHigh || got[1].Kind != model.AnTimeout || got[1].Count != 3 {
 		t.Errorf("second = %+v", got[1])
 	}
-	for _, a := range got[2:] {
+	if want := []string{"c1", "c4"}; !slices.Equal(got[1].CaseIDs, want) {
+		t.Errorf("timeout caseIDs = %v, want %v", got[1].CaseIDs, want)
+	}
+	if want := "Timeout on GET /x (type): 2 case(s), 3 request(s)"; got[1].Description != want {
+		t.Errorf("timeout description = %q, want %q", got[1].Description, want)
+	}
+	// The boundary timeout group has only one case and one request.
+	if got[2].CaseID != "c5" || got[2].Kind != model.AnTimeout || got[2].Count != 1 || got[2].Severity != model.SevHigh {
+		t.Errorf("third = %+v", got[2])
+	}
+	if want := "Timeout on GET /x (boundary): 1 case(s), 1 request(s)"; got[2].Description != want {
+		t.Errorf("timeout description = %q, want %q", got[2].Description, want)
+	}
+	// Medium transport errors stay split per error kind.
+	seenKinds := map[string]bool{}
+	for _, a := range got[3:] {
 		if a.Kind != model.AnTransport || a.Severity != model.SevMedium {
 			t.Errorf("medium transport = %+v", a)
 		}
+		if a.CaseID != "c3" || a.Count != 1 {
+			t.Errorf("medium transport case/count = %+v", a)
+		}
+		if strings.HasPrefix(a.Description, "eof on GET /x (type):") {
+			seenKinds["eof"] = true
+		}
+		if strings.HasPrefix(a.Description, "conn_reset on GET /x (type):") {
+			seenKinds["conn_reset"] = true
+		}
+	}
+	if len(seenKinds) != 2 {
+		t.Errorf("medium transport descriptions = %+v", got[3:])
 	}
 }
 
@@ -213,8 +261,11 @@ func TestAnomaliesLatencySpikes(t *testing.T) {
 	if spikes[0].CaseID != "slow1" || spikes[0].Count != 2 || spikes[0].Severity != model.SevMedium {
 		t.Errorf("spike = %+v", spikes[0])
 	}
-	if !strings.Contains(spikes[0].Description, "120.0 ms") || !strings.Contains(spikes[0].Description, "threshold") {
-		t.Errorf("description = %q", spikes[0].Description)
+	if want := []string{"slow1"}; !slices.Equal(spikes[0].CaseIDs, want) {
+		t.Errorf("spike caseIDs = %v, want %v", spikes[0].CaseIDs, want)
+	}
+	if want := "Latency spike on GET /x (overflow): max 120.0 ms over threshold 30.0 ms, 1 case(s)"; spikes[0].Description != want {
+		t.Errorf("description = %q, want %q", spikes[0].Description, want)
 	}
 	// No spikes when latencies are all under 50ms even if above p99*k.
 	fast := []model.Result{
@@ -226,6 +277,78 @@ func TestAnomaliesLatencySpikes(t *testing.T) {
 		if a.Kind == model.AnLatencySpike {
 			t.Errorf("unexpected spike under 50ms: %+v", a)
 		}
+	}
+}
+
+func TestAnomaliesLatencySpikeGrouping(t *testing.T) {
+	rs := make([]model.Result, 0, 204)
+	for i := 0; i < 200; i++ {
+		rs = append(rs, model.Result{
+			CaseID: "base", Endpoint: "GET /x", Category: model.CatValid,
+			StatusCode: 200, Latency: 10 * time.Millisecond,
+		})
+	}
+	// Two cases on the same endpoint/category merge into one spike anomaly.
+	rs = append(rs,
+		model.Result{CaseID: "s2", Endpoint: "GET /x", Category: model.CatOverflow, StatusCode: 200, Latency: 100 * time.Millisecond},
+		model.Result{CaseID: "s1", Endpoint: "GET /x", Category: model.CatOverflow, StatusCode: 200, Latency: 120 * time.Millisecond},
+		model.Result{CaseID: "s2", Endpoint: "GET /x", Category: model.CatOverflow, StatusCode: 200, Latency: 90 * time.Millisecond},
+		// A different endpoint/category is its own group with a higher max.
+		model.Result{CaseID: "b1", Endpoint: "GET /x", Category: model.CatBoundary, StatusCode: 200, Latency: 200 * time.Millisecond},
+		model.Result{CaseID: "y1", Endpoint: "GET /y", Category: model.CatOverflow, StatusCode: 200, Latency: 80 * time.Millisecond},
+	)
+	o := DefaultOptions()
+	got := Anomalies(rs, nil, 1, "s.yaml", "http://t", o)
+	var spikes []model.Anomaly
+	for _, a := range got {
+		if a.Kind == model.AnLatencySpike {
+			spikes = append(spikes, a)
+		}
+	}
+	if len(spikes) != 3 {
+		t.Fatalf("spikes = %d, want 3: %+v", len(spikes), spikes)
+	}
+	// Final sort is severity, count desc, CaseID: overflow (count 3) first,
+	// then boundary (b1) and GET /y (y1), both count 1.
+	if spikes[0].Endpoint != "GET /x" || spikes[0].Category != model.CatOverflow {
+		t.Errorf("first spike = %+v", spikes[0])
+	}
+	grp := spikes[0]
+	if want := []string{"s1", "s2"}; !slices.Equal(grp.CaseIDs, want) {
+		t.Errorf("grouped spike caseIDs = %v, want %v", grp.CaseIDs, want)
+	}
+	if grp.CaseID != "s1" || grp.Count != 3 {
+		t.Errorf("grouped spike case/count = %q/%d, want s1/3", grp.CaseID, grp.Count)
+	}
+	if want := "Latency spike on GET /x (overflow): max 120.0 ms over threshold 30.0 ms, 2 case(s)"; grp.Description != want {
+		t.Errorf("description = %q, want %q", grp.Description, want)
+	}
+	if spikes[1].Category != model.CatBoundary || spikes[1].Count != 1 {
+		t.Errorf("second spike = %+v", spikes[1])
+	}
+	if spikes[2].Endpoint != "GET /y" || spikes[2].Category != model.CatOverflow {
+		t.Errorf("third spike = %+v", spikes[2])
+	}
+
+	// MaxSpikesReported caps grouped anomalies, keeping the highest max latency
+	// (boundary 200ms and overflow 120ms) and dropping GET /y (80ms).
+	o.MaxSpikesReported = 2
+	got = Anomalies(rs, nil, 1, "s.yaml", "http://t", o)
+	spikes = spikes[:0]
+	for _, a := range got {
+		if a.Kind == model.AnLatencySpike {
+			spikes = append(spikes, a)
+		}
+	}
+	if len(spikes) != 2 {
+		t.Fatalf("capped spikes = %d, want 2: %+v", len(spikes), spikes)
+	}
+	kept := map[model.Category]bool{}
+	for _, a := range spikes {
+		kept[a.Category] = true
+	}
+	if !kept[model.CatBoundary] || !kept[model.CatOverflow] {
+		t.Errorf("capped spikes = %+v, want boundary and overflow kept", spikes)
 	}
 }
 
@@ -267,13 +390,13 @@ func TestAnomaliesSortOrder(t *testing.T) {
 	rs := []model.Result{
 		// Critical (refused), count 1.
 		{CaseID: "z-crit", Endpoint: "GET /x", Category: model.CatValid, ErrorKind: model.ErrRefused},
-		// High, count 2.
+		// Two timeout cases on the same endpoint/category merge into one
+		// high-severity anomaly with count 4 and CaseID a-high.
 		{CaseID: "b-high", Endpoint: "GET /x", Category: model.CatValid, ErrorKind: model.ErrTimeout},
 		{CaseID: "b-high", Endpoint: "GET /x", Category: model.CatValid, ErrorKind: model.ErrTimeout},
-		// High, count 2, caseID a-high sorts before b-high.
 		{CaseID: "a-high", Endpoint: "GET /x", Category: model.CatValid, ErrorKind: model.ErrTimeout},
 		{CaseID: "a-high", Endpoint: "GET /x", Category: model.CatValid, ErrorKind: model.ErrTimeout},
-		// High, count 1.
+		// High, count 1, on a different endpoint.
 		{CaseID: "c-high", Endpoint: "GET /y", Category: model.CatValid, StatusCode: 500},
 		// Medium, count 3.
 		{CaseID: "m-med", Endpoint: "GET /x", Category: model.CatValid, ErrorKind: model.ErrConnReset},
@@ -284,20 +407,23 @@ func TestAnomaliesSortOrder(t *testing.T) {
 	wantOrder := []struct {
 		caseID string
 		sev    model.Severity
+		count  int
 	}{
-		{"z-crit", model.SevCritical},
-		{"a-high", model.SevHigh},
-		{"b-high", model.SevHigh},
-		{"c-high", model.SevHigh},
-		{"m-med", model.SevMedium},
+		{"z-crit", model.SevCritical, 1},
+		{"a-high", model.SevHigh, 4},
+		{"c-high", model.SevHigh, 1},
+		{"m-med", model.SevMedium, 3},
 	}
 	if len(got) != len(wantOrder) {
 		t.Fatalf("got %d anomalies: %+v", len(got), got)
 	}
 	for i, want := range wantOrder {
-		if got[i].CaseID != want.caseID || got[i].Severity != want.sev {
-			t.Errorf("at %d: got (%s,%s), want (%s,%s)", i, got[i].CaseID, got[i].Severity, want.caseID, want.sev)
+		if got[i].CaseID != want.caseID || got[i].Severity != want.sev || got[i].Count != want.count {
+			t.Errorf("at %d: got (%s,%s,%d), want (%s,%s,%d)", i, got[i].CaseID, got[i].Severity, got[i].Count, want.caseID, want.sev, want.count)
 		}
+	}
+	if want := []string{"a-high", "b-high"}; !slices.Equal(got[1].CaseIDs, want) {
+		t.Errorf("merged timeout caseIDs = %v, want %v", got[1].CaseIDs, want)
 	}
 }
 

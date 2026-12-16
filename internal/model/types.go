@@ -186,6 +186,7 @@ type Anomaly struct {
 	Severity    Severity    `json:"severity"`
 	Endpoint    string      `json:"endpoint,omitempty"`
 	CaseID      string      `json:"caseId,omitempty"`
+	CaseIDs     []string    `json:"caseIds,omitempty"` // all cases merged into this anomaly, sorted
 	Category    Category    `json:"category,omitempty"`
 	Description string      `json:"description"`
 	Count       int         `json:"count"`               // occurrences merged into this anomaly
