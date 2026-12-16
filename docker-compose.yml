@@ -3,9 +3,6 @@ services:
     build:
       context: .
       dockerfile: target/Dockerfile
-      # Use the host resolver during the build: some sandboxed BuildKit
-      # networks cannot reach the DNS servers Docker injects into containers.
-      network: host
     container_name: apifuzz-target
     mem_limit: 512m
     restart: "no"
@@ -29,8 +26,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      # See the note on the target build above.
-      network: host
     depends_on:
       wait-target:
         condition: service_completed_successfully
