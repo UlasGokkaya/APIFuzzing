@@ -6,6 +6,10 @@
 
 The report works offline and every run can be repeated exactly with its seed. This fits verification and validation work in isolated test labs.
 
+![apifuzz HTML report: run summary, KPI tiles and latency histogram](docs/report-overview.png)
+
+*The HTML report from a 20-second run against the bundled demo target ([full page](docs/report-full.png)).*
+
 ```text
 $ make demo
 ...
